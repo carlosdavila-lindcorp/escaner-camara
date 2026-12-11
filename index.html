@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Cámara · Escáner EAN</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { --mor:#A51890; --ama:#FBE122; --ros:#EDD1E9; --ok:#1E8E3E; --err:#D93025; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:#111; color:#fff; font-family:'Schibsted Grotesk', system-ui, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { background:var(--mor); padding:12px 16px; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { margin:0; font-size:17px; font-weight:800; }
+  #total { background:var(--ama); color:#222; font-weight:800; border-radius:999px; padding:4px 12px; font-size:15px; }
+  #reader { flex:1; width:100%; overflow:hidden; }
+  #reader video { object-fit:cover; }
+  #estado { margin:10px 16px 0; padding:12px; border-radius:10px; font-weight:700; text-align:center; background:#333; min-height:46px; }
+  #estado.ok { background:#E6F4EA; color:var(--ok); }
+  #estado.err { background:#FCE8E6; color:var(--err); }
+  footer { padding:12px 16px 18px; display:flex; gap:10px; }
+  button { font:inherit; font-weight:800; border:0; border-radius:12px; padding:16px; font-size:17px; flex:1; cursor:pointer; }
+  #btnIniciar { background:var(--mor); color:#fff; }
+  #btnTerminar { background:var(--ama); color:#222; }
+  #inicio { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:24px; gap:16px; }
+  .oculto { display:none !important; }
+</style>
+</head>
+<body>
+<header><h1>📷 Escáner EAN</h1><span id="total">0</span></header>
+
+<div id="inicio">
+  <p id="msgInicio">Toca el botón para encender la cámara.<br>Cada código leído se agrega a tu lista en la app.</p>
+  <button id="btnIniciar">Encender cámara</button>
+</div>
+<div id="reader" class="oculto"></div>
+
+<div id="estado">Esperando…</div>
+<footer><button id="btnTerminar">✓ Terminar y volver</button></footer>
+
+<script>
+  // Esta página solo lee códigos de barra y los envía a la app de Apps Script que la abrió.
+  // No contiene maestro, usuarios ni SKUs.
+  const ORIGEN_APP = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;   // iframe de la web app de Apps Script
+  const $ = id => document.getElementById(id);
+  const app = window.opener;
+  let origenApp = null, cola = [], seq = 0, ultimo = { c: '', t: 0 }, audio = null;
+
+  function estado(clase, txt) { const e = $('estado'); e.className = clase; e.textContent = txt; }
+
+  function sonido(ok) {
+    try {
+      if (navigator.vibrate) navigator.vibrate(ok ? 60 : [80, 60, 80]);
+      if (!audio) return;
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = ok ? 1200 : 300; g.gain.value = 0.15;
+      o.connect(g); g.connect(audio.destination);
+      o.start(); o.stop(audio.currentTime + (ok ? 0.08 : 0.25));
+    } catch (e) {}
+  }
+
+  function enviar(codigo) {
+    const msg = { tipo: 'escaneo', id: ++seq, codigo };
+    if (origenApp) app.postMessage(msg, origenApp);
+    else cola.push(msg);                                     // aún no hay conexión: se envía al conectar
+  }
+
+  // Saludo inicial: la app responde "hola" y así sabemos su origen exacto
+  function conectar() {
+    if (!app || app.closed) {
+      estado('err', 'Abre esta página desde la app "Escáner EAN → SKU".');
+      $('btnIniciar').disabled = true;
+      return;
+    }
+    try { app.postMessage({ tipo: 'listo' }, '*'); } catch (e) {}   // sin datos: solo anuncia que está lista
+  }
+
+  window.addEventListener('message', e => {
+    if (e.source !== app || !ORIGEN_APP.test(e.origin)) return;
+    const m = e.data || {};
+    if (m.tipo === 'hola') {
+      origenApp = e.origin;
+      $('total').textContent = m.total || 0;
+      if ($('estado').textContent === 'Esperando…') estado('', 'Conectado. Apunta al código de barras.');
+      cola.splice(0).forEach(x => app.postMessage(x, origenApp));
+    } else if (m.tipo === 'resultado') {
+      $('total').textContent = m.total;
+      estado(m.ok ? 'ok' : 'err', m.texto);
+      sonido(m.ok);
+    }
+  });
+
+  function alLeer(txt) {
+    const c = String(txt).trim().toUpperCase();
+    const ahora = Date.now();
+    if (!c || (c === ultimo.c && ahora - ultimo.t < 2000)) return;   // evita leer el mismo código varias veces por segundo
+    ultimo = { c, t: ahora };
+    enviar(c);
+  }
+
+  async function iniciar() {
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+    $('btnIniciar').disabled = true;
+    const F = Html5QrcodeSupportedFormats;
+    const qr = new Html5Qrcode('reader', {
+      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      verbose: false
+    });
+    $('inicio').classList.add('oculto');
+    $('reader').classList.remove('oculto');
+    try {
+      await qr.start(
+        { facingMode: 'environment' },
+        { fps: 12, qrbox: (w, h) => ({ width: Math.max(50, Math.floor(w * 0.9)), height: Math.max(50, Math.floor(Math.min(w, h) * 0.45)) }) },
+        alLeer,
+        () => {}
+      );
+      if (!origenApp) estado('', 'Conectando con la app…');
+    } catch (err) {
+      $('reader').classList.add('oculto');
+      $('inicio').classList.remove('oculto');
+      $('btnIniciar').disabled = false;
+      $('msgInicio').textContent = 'No se pudo abrir la cámara. Revisa el permiso de cámara de Chrome para este sitio.';
+      estado('err', String(err && err.message || err).slice(0, 120));
+    }
+  }
+
+  $('btnIniciar').onclick = iniciar;
+  $('btnTerminar').onclick = () => {
+    window.close();                                          // vuelve a la pestaña de la app
+    setTimeout(() => estado('', 'Ya puedes volver a la pestaña de la app.'), 300);
+  };
+
+  conectar();
+  const reintento = setInterval(() => { if (origenApp) clearInterval(reintento); else conectar(); }, 1500);
+</script>
+</body>
+</html>
